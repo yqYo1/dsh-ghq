@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ghq workspaces",
+    "description": "Adds ghq-managed repositories to the workspace directory picker. Choose Add workspace… in the workspace picker or sidebar, select a ghq repository, or clone a new one with ghq."
+  }
+}

@@ -1,0 +1,10 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M5 10.25C5 8.73 6.23 7.5 7.75 7.5h7.6c.55 0 1.07.24 1.43.66L19.05 11h9.2C29.77 11 31 12.23 31 13.75v11.5C31 26.77 29.77 28 28.25 28h-20.5C6.23 28 5 26.77 5 25.25V10.25Z" fill="url(#dsh-ghq-folder)"/>
+  <path d="M11.5 16.5 15.5 19.5 11.5 22.5M18 22.5h5.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="dsh-ghq-folder" x1="8" y1="8" x2="29" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#79B4FF"/>
+      <stop offset="1" stop-color="#4E7CF0"/>
+    </linearGradient>
+  </defs>
+</svg>
