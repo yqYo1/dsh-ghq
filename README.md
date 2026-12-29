@@ -11,6 +11,20 @@ ghq で管理しているリポジトリを DSH のワークスペース作成�
 
 `ghq` は Host の PATH から解決され、操作は Host 上で実行されます。リポジトリの一覧とクローンは同じ処理をエージェントツール `ghq`（`action: "list" | "clone"`）からも利用できます。
 
+## Nix
+
+このリポジトリは flake で、`packages.<system>.default` が DSH のプラグインバンドルをビルドします。
+
+```nix
+inputs.dsh-ghq.url = "github:yqYo1/dsh-ghq";
+
+programs.dsh.templates.web.extraPlugins = [
+  inputs.dsh-ghq.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+`nix flake check` でパッケージとテストを検証できます。
+
 ## 制限
 
 - `ghq` が Host にインストールされ、PATH から解決できる必要があります。
