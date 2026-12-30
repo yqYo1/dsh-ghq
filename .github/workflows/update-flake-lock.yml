@@ -1,0 +1,233 @@
+# Update flake.lock inputs, then merge once the pull_request CI passes.
+#
+# The pull request is opened with GITHUB_TOKEN, so its pull_request runs start
+# in the action_required state; the job approves them, waits for the required
+# checks from the main ruleset, and merges. A run with no lock change closes
+# the stale automation PR.
+name: update-flake-lock
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-flake-lock
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Git identity
+        run: |
+          git config user.name "yaYoi"
+          git config user.email "52419113+yqYo1@users.noreply.github.com"
+
+      - name: Prepare signed automation commit
+        id: signing
+        env:
+          DSH_TAG_SIGNING_KEY: ${{ secrets.DSH_TAG_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DSH_TAG_SIGNING_KEY:-}" ]; then
+            echo "DSH_TAG_SIGNING_KEY is not configured; refusing unsigned automation" >&2
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DSH_TAG_SIGNING_KEY" > "$HOME/.ssh/flake-lock-signing"
+          chmod 600 "$HOME/.ssh/flake-lock-signing"
+          git config gpg.format ssh
+          git config user.signingkey "$HOME/.ssh/flake-lock-signing"
+          printf 'yaYoi %s\n' \
+            "$(ssh-keygen -y -f "$HOME/.ssh/flake-lock-signing")" \
+            > "$HOME/.ssh/allowed_signers"
+          git config gpg.ssh.allowedSignersFile "$HOME/.ssh/allowed_signers"
+
+      - name: Update flake lock
+        id: update
+        run: |
+          set -euo pipefail
+          BRANCH="automation/update-flake-lock"
+          # Always re-create the automation branch from the current default
+          # branch. Reusing an old branch makes the PR fall BEHIND whenever
+          # main advances while the lock update is waiting for checks.
+          git fetch origin main
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            git fetch origin "$BRANCH"
+          fi
+          git checkout -B "$BRANCH" origin/main
+          nix flake update
+          if git status --porcelain -- flake.lock | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update PR, wait for CI, and merge
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="automation/update-flake-lock"
+          git add flake.lock
+          if git diff --cached --quiet; then
+            echo "lock branch already contains the current update"
+          else
+            git commit -S -m "chore(flake): update locked inputs"
+            git push --force-with-lease origin "HEAD:refs/heads/${BRANCH}"
+          fi
+          pr=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            url=$(gh pr create --head "$BRANCH" --base main \
+              --title "chore(flake): update locked inputs" \
+              --body "Automated update of every input in \`flake.lock\`. The workflow approves the pull_request CI run, waits for the required checks, and merges only after they pass.")
+            pr=${url##*/}
+          fi
+
+          head=$(git rev-parse HEAD)
+          required_contexts=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/rules/branches/main" \
+            --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context')
+          if [ -z "$required_contexts" ]; then
+            echo "could not read the required status checks from the main ruleset" >&2
+            exit 1
+          fi
+          required_json=$(printf '%s\n' "$required_contexts" | jq -R . | jq -s .)
+          # PRs created by GITHUB_TOKEN get pull_request runs in the
+          # action_required state. Approve all such runs for this head, then
+          # wait for the ruleset's required checks via the PR status rollup.
+          state=""
+          approved_runs=" "
+          for _ in $(seq 1 240); do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" \
+              --branch "$BRANCH" --event pull_request --limit 20 \
+              --json databaseId,headSha,conclusion)
+            action_required=$(printf '%s' "$runs" | jq -r --arg sha "$head" \
+              '.[] | select(.headSha == $sha and .conclusion == "action_required") | .databaseId')
+            for run_id in $action_required; do
+              case "$approved_runs" in
+                *" $run_id "*) continue ;;
+              esac
+              echo "approving pull_request run ${run_id}"
+              gh api --method POST \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/approve" >/dev/null
+              approved_runs="${approved_runs}${run_id} "
+            done
+
+            pr_head=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+            if [ "$pr_head" != "$head" ]; then
+              echo "waiting for PR #${pr} to point at ${head}"
+              sleep 10
+              continue
+            fi
+            if ! printf '%s' "$runs" | jq -e --arg sha "$head" \
+              'any(.[]; .headSha == $sha)' >/dev/null; then
+              echo "waiting for the pull_request run for ${head}"
+              sleep 10
+              continue
+            fi
+            rollup=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" \
+              --json statusCheckRollup --jq '.statusCheckRollup')
+            if printf '%s' "$rollup" | jq -e --argjson required "$required_json" \
+              '. as $checks | all($required[]; . as $name |
+                any($checks[]; .name == $name and .status == "COMPLETED" and
+                  (.conclusion == "SUCCESS" or .conclusion == "SKIPPED" or .conclusion == "NEUTRAL")))' >/dev/null; then
+              merge_state=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus)
+              case "$merge_state" in
+                BEHIND)
+                  echo "PR #${pr} is behind main; updating the automation branch"
+                  gh pr update-branch "$pr" --repo "$GITHUB_REPOSITORY"
+                  head=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+                  sleep 10
+                  continue
+                  ;;
+                DIRTY)
+                  echo "PR #${pr} has a merge conflict; leaving it open" >&2
+                  exit 1
+                  ;;
+              esac
+              state="success"
+              break
+            fi
+            if printf '%s' "$rollup" | jq -e --argjson required "$required_json" \
+              '. as $checks | any($required[]; . as $name |
+                any($checks[]; .name == $name and .status == "COMPLETED" and
+                  (.conclusion != "SUCCESS" and .conclusion != "SKIPPED" and .conclusion != "NEUTRAL")))' >/dev/null; then
+              echo "required checks failed; leaving PR #${pr} open" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          if [ "${state:-}" != "success" ]; then
+            echo "required checks did not pass; leaving PR #${pr} open" >&2
+            exit 1
+          fi
+          title=$(gh pr view "$pr" --json title --jq .title)
+          gh pr merge "$pr" --squash --delete-branch \
+            --subject "${title} (#${pr})" --body ""
+
+      - name: Verify main after auto-merge
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          before=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event workflow_dispatch --limit 1 \
+            --json databaseId --jq '.[0].databaseId // 0')
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+          state=""
+          for _ in $(seq 1 240); do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --branch main --event workflow_dispatch --limit 20 \
+              --json databaseId,headSha,status,conclusion)
+            selected=$(printf '%s' "$runs" | jq -c --argjson before "$before" \
+              '[.[] | select(.databaseId > $before)] | sort_by(.databaseId) | last // null')
+            if [ "$selected" = "null" ]; then
+              sleep 5
+              continue
+            fi
+            status=$(printf '%s' "$selected" | jq -r .status)
+            if [ "$status" = "completed" ]; then
+              state=$(printf '%s' "$selected" | jq -r .conclusion)
+              break
+            fi
+            sleep 10
+          done
+          if [ "${state:-}" != "success" ]; then
+            echo "post-merge main workflow failed" >&2
+            exit 1
+          fi
+
+      - name: Close the stale automation PR when the lock is current
+        if: steps.update.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="automation/update-flake-lock"
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr close "$pr" --delete-branch \
+              --comment "flake.lock is current; closing the stale automation PR."
+          else
+            git push origin --delete "$BRANCH" 2>/dev/null || true
+          fi
