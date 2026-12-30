@@ -22,12 +22,21 @@
             pname = "dsh-ghq";
             inherit (package) version;
             src = self;
+            nativeBuildInputs = [
+              pkgs.nodejs
+              pkgs.typescript
+            ];
             dontConfigure = true;
-            dontBuild = true;
+            buildPhase = ''
+              runHook preBuild
+              tsc -p tsconfig.host.json
+              tsc -p tsconfig.client.json
+              runHook postBuild
+            '';
             installPhase = ''
               runHook preInstall
               install -d "$out"
-              cp -r package.json index.js client.js cordis.patch.yml locale icon.svg README.md "$out/"
+              cp -r package.json lib cordis.patch.yml locale icon.svg README.md "$out/"
               runHook postInstall
             '';
             meta = {
@@ -45,20 +54,30 @@
       checks = forAllSystems (pkgs: {
         dsh-ghq = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         tests = pkgs.runCommand "dsh-ghq-tests" {
-          nativeBuildInputs = [ pkgs.nodejs ];
+          nativeBuildInputs = [
+            pkgs.nodejs
+            pkgs.typescript
+          ];
         } ''
-          mkdir -p work/tests
-          cp ${self}/index.js ${self}/package.json work/
-          cp ${self}/tests/ghq.test.mjs work/tests/
+          mkdir -p work
+          cp -r ${self}/src ${self}/tests work/
+          cp ${self}/package.json ${self}/tsconfig.base.json ${self}/tsconfig.json \
+            ${self}/tsconfig.host.json ${self}/tsconfig.client.json work/
           cd work
-          node --test
+          tsc -p tsconfig.host.json
+          tsc -p tsconfig.client.json
+          tsc -p tsconfig.json
+          node --test tests/ghq.test.ts tests/client.test.ts
           touch "$out"
         '';
       });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.nodejs ];
+          packages = [
+            pkgs.nodejs
+            pkgs.typescript
+          ];
         };
       });
     };
