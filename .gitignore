@@ -1,4 +1,6 @@
 /DSH_TEST_HOME/
 /.worktree/
+/lib/
+/node_modules/
 /result
 /result-*

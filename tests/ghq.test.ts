@@ -2,38 +2,49 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   GhqError,
+  apply,
   createGhqOperations,
   normalizeRepoSpec,
   parseRepoList,
   repoIdentity,
-} from '../index.js'
+} from '../src/index.ts'
+import type {
+  SubprocessHandle,
+  SubprocessOutcome,
+  SubprocessOutputReader,
+  SubprocessService,
+  SubprocessSpawnSpec,
+} from '../src/index.ts'
 
 function fakeSpawn(stdout = '', stderr = '', exitCode = 0) {
-  const output = {
-    readFrom(offset) {
+  const output: SubprocessOutputReader = {
+    readFrom(offset: number) {
       return { text: offset === 0 ? stdout : '', nextOffset: stdout.length, lossy: false }
     },
   }
-  const errors = {
-    readFrom(offset) {
+  const errors: SubprocessOutputReader = {
+    readFrom(offset: number) {
       return { text: offset === 0 ? stderr : '', nextOffset: stderr.length, lossy: false }
     },
   }
+  const done: Promise<SubprocessOutcome> = Promise.resolve({ exitCode, signal: null })
   return {
     collected: { stdout: output, stderr: errors },
-    done: Promise.resolve({ exitCode, signal: null }),
+    done,
     terminate() {},
     waitForExit: async () => true,
-  }
+  } satisfies SubprocessHandle & { terminate(): void; waitForExit(): Promise<boolean> }
 }
 
-function fakeSubprocess(handler) {
+type FakeResult = { stdout?: string; stderr?: string; exitCode?: number }
+
+function fakeSubprocess(handler: (args: string[], spec: SubprocessSpawnSpec) => FakeResult | Error): SubprocessService {
   return {
-    async resolveExecutable(name) {
+    async resolveExecutable(name: string) {
       if (name !== 'ghq') throw new Error(`unexpected executable ${name}`)
       return '/usr/bin/ghq'
     },
-    spawn(spec) {
+    spawn(spec: SubprocessSpawnSpec) {
       const result = handler(spec.argv.slice(1), spec)
       if (result instanceof Error) throw result
       return fakeSpawn(result.stdout ?? '', result.stderr ?? '', result.exitCode ?? 0)
@@ -72,7 +83,7 @@ test('parseRepoList strips the ghq root, removes duplicates, and sorts', () => {
 })
 
 test('list continues when ghq root fails but reports the repository list', async () => {
-  const calls = []
+  const calls: string[][] = []
   const operations = createGhqOperations({
     cwd: '/tmp',
     subprocess: fakeSubprocess((args) => {
@@ -209,4 +220,42 @@ test('clone rejects invalid input and concurrent clones', async () => {
   const first = operations.clone('owner/one')
   await assert.rejects(operations.clone('owner/two'), (error) => error instanceof GhqError && error.code === 'CLONE_IN_PROGRESS')
   await first
+})
+
+test('apply registers the HTTP routes and the ghq tool', () => {
+  const routes: string[] = []
+  const tools: Array<{ name?: unknown }> = []
+  const ctx: Parameters<typeof apply>[0] = {
+    subprocess: fakeSubprocess((args) => {
+      if (args[0] === 'root') return { stdout: '/r\n' }
+      if (args[0] === 'list') return { stdout: '' }
+      return new Error(`unexpected ghq arguments: ${args.join(' ')}`)
+    }),
+    effect(callback) {
+      callback()
+    },
+    webServer: {
+      register(route) {
+        routes.push(route.path)
+        return () => {}
+      },
+    },
+    inject(_deps, callback) {
+      callback({
+        effect(cb) {
+          cb()
+        },
+        tools: {
+          register(definition) {
+            tools.push(definition)
+            return () => {}
+          },
+        },
+      })
+    },
+  }
+  apply(ctx)
+  assert.deepEqual(routes.sort(), ['/dsh-ghq/clone', '/dsh-ghq/repos'])
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0]?.name, 'ghq')
 })

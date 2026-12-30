@@ -1,6 +1,114 @@
+type HookCallback = (...args: never[]) => unknown
+
+interface ReactRefObject<T> {
+  current: T
+}
+
+interface ReactElement {
+  readonly $$typeof?: symbol
+}
+
+type ReactNode = ReactElement | string | number | boolean | null | undefined | readonly ReactNode[]
+
+interface ReactRuntime {
+  readonly Fragment: unknown
+  createElement(type: unknown, props?: Record<string, unknown> | null, ...children: ReactNode[]): ReactElement
+  useCallback<T extends HookCallback>(callback: T, deps: readonly unknown[]): T
+  useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
+  useId(): string
+  useMemo<T>(factory: () => T, deps: readonly unknown[]): T
+  useRef<T>(initial: T): ReactRefObject<T>
+  useState<S>(initial: S | (() => S)): [S, (value: S | ((prev: S) => S)) => void]
+}
+
+interface ReactDOMRuntime {
+  createPortal(children: ReactNode, container: Element): ReactElement
+}
+
+interface ClientRequire {
+  (id: 'react'): ReactRuntime
+  (id: 'react-dom'): ReactDOMRuntime
+}
+
+interface Window {
+  __ModuleLoader__: {
+    load(registration: { id: string; factory: (require: ClientRequire) => ClientPlugin }): void
+  }
+}
+
+type Translate = (key: string, params?: Record<string, string>) => string
+
+interface DirectoryFlowOwnerProps {
+  readonly open: boolean
+  readonly busy: boolean
+  readonly onPicked: (path: string) => void
+  readonly onCancel: () => void
+  readonly onError: (message: string) => void
+}
+
+interface GhqDirectoryFlowProps extends DirectoryFlowOwnerProps {
+  readonly renderFactorySlot: (
+    name: string,
+    props: Record<string, unknown>,
+    options?: { fallback?: ReactNode },
+  ) => ReactNode
+  readonly t: Translate
+}
+
+interface GhqRepo {
+  name: string
+  path: string
+}
+
+type ListState = 'idle' | 'loading' | 'ready' | 'error'
+
+interface SyntheticKeyboardEvent {
+  readonly key: string
+  readonly shiftKey: boolean
+  readonly isComposing?: boolean
+  readonly nativeEvent: { readonly isComposing: boolean }
+  preventDefault(): void
+}
+
+interface SyntheticMouseEvent {
+  readonly target: unknown
+  readonly currentTarget: unknown
+}
+
+interface SyntheticChangeEvent {
+  readonly target: { readonly value: string }
+}
+
+interface SyntheticSubmitEvent {
+  preventDefault(): void
+}
+
+interface LocaleService {
+  register(ns: string, dicts: Record<string, Record<string, string>>): () => void
+}
+
+interface SlotService {
+  inject(hole: string, callback: () => () => void): void
+  register(
+    options: { name: string; id: string; locale: string; priority: number },
+    component: (props: GhqDirectoryFlowProps) => ReactNode,
+  ): () => void
+}
+
+interface ClientContext {
+  effect(callback: () => () => void, label?: string): void
+  locale: LocaleService
+  slots: SlotService
+}
+
+interface ClientPlugin {
+  inject: string[]
+  apply(ctx: ClientContext): void
+}
+
 window.__ModuleLoader__.load({
   id: '@local/dsh-ghq',
-  factory(require) {
+  factory(require: ClientRequire) {
     const React = require('react')
     const ReactDOM = require('react-dom')
     const h = React.createElement
@@ -10,7 +118,7 @@ window.__ModuleLoader__.load({
     const REPOS_ROUTE = 'dsh-ghq/repos'
     const CLONE_ROUTE = 'dsh-ghq/clone'
 
-    const en = {
+    const en: Record<string, string> = {
       'dialog.title': 'ghq repositories',
       'dialog.description': 'Select a repository managed by ghq, or clone a new one.',
       'root.label': 'ghq root: {root}',
@@ -43,7 +151,7 @@ window.__ModuleLoader__.load({
       'error.repos': 'Could not load ghq repositories.',
     }
 
-    const ja = {
+    const ja: Record<string, string> = {
       'dialog.title': 'ghq リポジトリ',
       'dialog.description': 'ghq で管理しているリポジトリを選択するか、新しくクローンします。',
       'root.label': 'ghq ルート: {root}',
@@ -346,16 +454,21 @@ window.__ModuleLoader__.load({
 }
 `
 
-    function errorText(error) {
-      if (error !== null && typeof error === 'object' && typeof error.message === 'string' && error.message.trim() !== '') {
-        return error.message
+    function isRecord(value: unknown): value is Record<string, unknown> {
+      return typeof value === 'object' && value !== null && !Array.isArray(value)
+    }
+
+    function errorText(error: unknown): string {
+      if (isRecord(error)) {
+        const message = error['message']
+        if (typeof message === 'string' && message.trim() !== '') return message
       }
       return String(error)
     }
 
-    async function readJson(response) {
+    async function readJson(response: Response): Promise<Record<string, unknown>> {
       const text = await response.text()
-      let payload = null
+      let payload: unknown = null
       if (text !== '') {
         try {
           payload = JSON.parse(text)
@@ -364,47 +477,50 @@ window.__ModuleLoader__.load({
         }
       }
       if (!response.ok) {
-        const message = payload !== null && typeof payload === 'object' && typeof payload.message === 'string'
-          ? payload.message
+        const message = isRecord(payload) && typeof payload['message'] === 'string'
+          ? payload['message']
           : `HTTP ${String(response.status)}`
-        const error = new Error(message)
-        if (payload !== null && typeof payload === 'object' && typeof payload.code === 'string') error.code = payload.code
+        const error = new Error(message) as Error & { code?: string }
+        if (isRecord(payload) && typeof payload['code'] === 'string') error.code = payload['code']
         throw error
       }
-      return payload !== null && typeof payload === 'object' ? payload : {}
+      return isRecord(payload) ? payload : {}
     }
 
-    function sanitizeRepos(value) {
+    function sanitizeRepos(value: unknown): GhqRepo[] {
       if (!Array.isArray(value)) return []
-      const repos = []
+      const repos: GhqRepo[] = []
       for (const item of value) {
-        if (item === null || typeof item !== 'object') continue
-        if (typeof item.path !== 'string' || typeof item.name !== 'string') continue
-        repos.push({ name: item.name, path: item.path })
+        if (!isRecord(item)) continue
+        if (typeof item['path'] !== 'string' || typeof item['name'] !== 'string') continue
+        repos.push({ name: item['name'], path: item['path'] })
       }
       return repos
     }
 
-    function friendlyError(error, t, fallbackKey) {
-      if (error !== null && typeof error === 'object') {
-        switch (error.code) {
-          case 'INVALID_REPOSITORY':
-            return t('error.invalid')
-          case 'CLONE_IN_PROGRESS':
-            return t('error.cloneInProgress')
-          case 'GHQ_UNAVAILABLE':
-            return t('error.unavailable')
-          case 'GHQ_TIMEOUT':
-            return t('error.timeout')
-          default:
-            break
+    function friendlyError(error: unknown, t: Translate, fallbackKey: string): string {
+      if (isRecord(error)) {
+        const code = error['code']
+        if (typeof code === 'string') {
+          switch (code) {
+            case 'INVALID_REPOSITORY':
+              return t('error.invalid')
+            case 'CLONE_IN_PROGRESS':
+              return t('error.cloneInProgress')
+            case 'GHQ_UNAVAILABLE':
+              return t('error.unavailable')
+            case 'GHQ_TIMEOUT':
+              return t('error.timeout')
+            default:
+              break
+          }
         }
       }
       const message = errorText(error)
       return message === '' || message === 'undefined' ? t(fallbackKey) : message
     }
 
-    function FolderIcon() {
+    function FolderIcon(): ReactElement {
       return h('svg', {
         viewBox: '0 0 16 16',
         width: 14,
@@ -418,14 +534,14 @@ window.__ModuleLoader__.load({
       }, h('path', { d: 'M1.8 4.2c0-.66.54-1.2 1.2-1.2h3l1.3 1.6h5.7c.66 0 1.2.54 1.2 1.2v6.4c0 .66-.54 1.2-1.2 1.2H3c-.66 0-1.2-.54-1.2-1.2z' }))
     }
 
-    function BrowseFallback({ t, onClose }) {
+    function BrowseFallback({ t, onClose }: { t: Translate; onClose: () => void }): ReactElement {
       const titleId = useId()
-      const cardRef = useRef(null)
-      const backRef = useRef(null)
+      const cardRef = useRef<HTMLDivElement | null>(null)
+      const backRef = useRef<HTMLButtonElement | null>(null)
 
       useEffect(() => {
         backRef.current?.focus()
-        const onKeyDown = (event) => {
+        const onKeyDown = (event: KeyboardEvent): void => {
           if (event.key !== 'Escape') return
           event.preventDefault()
           onClose()
@@ -436,7 +552,7 @@ window.__ModuleLoader__.load({
 
       const backdrop = h('div', {
         className: 'dsh-ghq-backdrop',
-        onMouseDown: (event) => {
+        onMouseDown: (event: SyntheticMouseEvent) => {
           if (event.target === event.currentTarget) onClose()
         },
       }, h('div', {
@@ -446,7 +562,7 @@ window.__ModuleLoader__.load({
         'aria-modal': 'true',
         'aria-labelledby': titleId,
         tabIndex: -1,
-        onKeyDown: (event) => {
+        onKeyDown: (event: SyntheticKeyboardEvent) => {
           if (event.key !== 'Tab') return
           event.preventDefault()
           backRef.current?.focus()
@@ -463,30 +579,30 @@ window.__ModuleLoader__.load({
       return ReactDOM.createPortal(h(React.Fragment, null, h('style', null, CSS), backdrop), document.body)
     }
 
-    function GhqDirectoryFlow(props) {
+    function GhqDirectoryFlow(props: GhqDirectoryFlowProps): ReactNode {
       const { open, busy, onPicked, onCancel, renderFactorySlot, t } = props
       const [browsing, setBrowsing] = useState(false)
-      const [repos, setRepos] = useState([])
+      const [repos, setRepos] = useState<GhqRepo[]>([])
       const [root, setRoot] = useState('')
-      const [listState, setListState] = useState('idle')
+      const [listState, setListState] = useState<ListState>('idle')
       const [listError, setListError] = useState('')
       const [query, setQuery] = useState('')
-      const [selectedPath, setSelectedPath] = useState(null)
+      const [selectedPath, setSelectedPath] = useState<string | null>(null)
       const [cloneSource, setCloneSource] = useState('')
       const [cloning, setCloning] = useState(false)
       const [cloneError, setCloneError] = useState('')
       const [cloneNotice, setCloneNotice] = useState(false)
       const titleId = useId()
-      const searchRef = useRef(null)
-      const cardRef = useRef(null)
-      const restoreRef = useRef(null)
-      const loadController = useRef(null)
+      const searchRef = useRef<HTMLInputElement | null>(null)
+      const cardRef = useRef<HTMLDivElement | null>(null)
+      const restoreRef = useRef<HTMLElement | null>(null)
+      const loadController = useRef<AbortController | null>(null)
       const requestSeq = useRef(0)
       const aliveRef = useRef(true)
-      const cloneController = useRef(null)
+      const cloneController = useRef<AbortController | null>(null)
       const cloneSeq = useRef(0)
       const composingRef = useRef(false)
-      const rowRefs = useRef(new Map())
+      const rowRefs = useRef(new Map<string, HTMLButtonElement>())
       const tRef = useRef(t)
       tRef.current = t
 
@@ -501,7 +617,7 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const loadRepos = useCallback(async () => {
+      const loadRepos = useCallback(async (): Promise<void> => {
         loadController.current?.abort()
         const controller = new AbortController()
         loadController.current = controller
@@ -515,9 +631,9 @@ window.__ModuleLoader__.load({
           })
           const payload = await readJson(response)
           if (seq !== requestSeq.current) return
-          const nextRepos = sanitizeRepos(payload.repos)
+          const nextRepos = sanitizeRepos(payload['repos'])
           setRepos(nextRepos)
-          setRoot(typeof payload.root === 'string' ? payload.root : '')
+          setRoot(typeof payload['root'] === 'string' ? payload['root'] : '')
           setListState('ready')
         } catch (error) {
           if (controller.signal.aborted || seq !== requestSeq.current) return
@@ -564,10 +680,11 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!open) return undefined
-        restoreRef.current = document.activeElement
+        const active = document.activeElement
+        restoreRef.current = active instanceof HTMLElement ? active : null
         return () => {
           const target = restoreRef.current
-          if (target !== null && typeof target.focus === 'function' && target.isConnected) {
+          if (target !== null && target.isConnected) {
             target.focus()
           }
         }
@@ -586,7 +703,7 @@ window.__ModuleLoader__.load({
       const ownerBusy = Boolean(busy)
       const controlsBusy = ownerBusy || cloning
 
-      const dismiss = useCallback(() => {
+      const dismiss = useCallback((): void => {
         if (ownerBusy) return
         cloneController.current?.abort()
         cloneController.current = null
@@ -598,7 +715,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!open || browsing) return undefined
-        const onKeyDown = (event) => {
+        const onKeyDown = (event: KeyboardEvent): void => {
           if (event.key !== 'Escape' || ownerBusy || event.isComposing) return
           event.preventDefault()
           dismiss()
@@ -612,7 +729,7 @@ window.__ModuleLoader__.load({
         if (!repos.some(repo => repo.path === selectedPath)) setSelectedPath(null)
       }, [repos, selectedPath, listState])
 
-      const filtered = useMemo(() => {
+      const filtered = useMemo<GhqRepo[]>(() => {
         const needle = query.trim().toLowerCase()
         if (needle === '') return repos
         return repos.filter(repo => repo.name.toLowerCase().includes(needle) || repo.path.toLowerCase().includes(needle))
@@ -622,12 +739,12 @@ window.__ModuleLoader__.load({
         ? undefined
         : filtered.find(repo => repo.path === selectedPath)
 
-      const pickPath = useCallback((path) => {
+      const pickPath = useCallback((path: string): void => {
         if (controlsBusy) return
         onPicked(path)
       }, [controlsBusy, onPicked])
 
-      const submitSearch = useCallback((event) => {
+      const submitSearch = useCallback((event: SyntheticKeyboardEvent): void => {
         if (event.key !== 'Enter' || composingRef.current || event.nativeEvent.isComposing) return
         event.preventDefault()
         if (listState !== 'ready') return
@@ -635,7 +752,7 @@ window.__ModuleLoader__.load({
         if (target !== undefined) pickPath(target.path)
       }, [filtered, listState, pickPath, selectedRepo])
 
-      const submitClone = useCallback(async (event) => {
+      const submitClone = useCallback(async (event: SyntheticSubmitEvent): Promise<void> => {
         event.preventDefault()
         if (composingRef.current) return
         const source = cloneSource.trim()
@@ -660,16 +777,17 @@ window.__ModuleLoader__.load({
           const payload = await readJson(response)
           if (!aliveRef.current || seq !== cloneSeq.current || controller.signal.aborted) return
           cloneController.current = null
-          const nextRepos = sanitizeRepos(payload.repos)
+          const nextRepos = sanitizeRepos(payload['repos'])
           setRepos(nextRepos)
-          setRoot(typeof payload.root === 'string' ? payload.root : '')
+          setRoot(typeof payload['root'] === 'string' ? payload['root'] : '')
           setListState('ready')
           setListError('')
           setCloning(false)
-          if (typeof payload.path === 'string' && payload.path !== '') {
+          const clonedPath = payload['path']
+          if (typeof clonedPath === 'string' && clonedPath !== '') {
             setCloneSource('')
-            setSelectedPath(payload.path)
-            onPicked(payload.path)
+            setSelectedPath(clonedPath)
+            onPicked(clonedPath)
             return
           }
           setCloneSource('')
@@ -684,7 +802,7 @@ window.__ModuleLoader__.load({
         }
       }, [cloneSource, controlsBusy, onPicked, t])
 
-      const handleRepoKeyDown = useCallback((event, index) => {
+      const handleRepoKeyDown = useCallback((event: SyntheticKeyboardEvent, index: number): void => {
         const repo = filtered[index]
         if (repo === undefined) return
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
@@ -707,27 +825,28 @@ window.__ModuleLoader__.load({
         }
       }, [filtered, pickPath])
 
-      const handleCardKeyDown = useCallback((event) => {
+      const handleCardKeyDown = useCallback((event: SyntheticKeyboardEvent): void => {
         if (event.key !== 'Tab') return
         const rootElement = cardRef.current
         if (rootElement === null) return
-        const focusable = Array.from(rootElement.querySelectorAll(
+        const focusable = Array.from(rootElement.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
         )).filter(element => element.getClientRects().length > 0)
         if (focusable.length === 0) return
         const first = focusable[0]
         const last = focusable[focusable.length - 1]
+        if (first === undefined || last === undefined) return
         const active = document.activeElement
-        if (!rootElement.contains(active) || !focusable.includes(active)) {
+        if (!(active instanceof HTMLElement) || !rootElement.contains(active) || !focusable.includes(active)) {
           event.preventDefault()
           const next = event.shiftKey ? last : first
           next.focus()
           return
         }
-        if (event.shiftKey && document.activeElement === first) {
+        if (event.shiftKey && active === first) {
           event.preventDefault()
           last.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && active === last) {
           event.preventDefault()
           first.focus()
         }
@@ -741,7 +860,7 @@ window.__ModuleLoader__.load({
           busy: Boolean(busy),
           onPicked,
           onCancel: () => { setBrowsing(false) },
-          onError: (message) => {
+          onError: (message: string) => {
             setBrowsing(false)
             props.onError(message)
           },
@@ -770,7 +889,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'dsh-ghq-list', role: 'listbox', 'aria-label': t('dialog.title') },
               filtered.map((repo, index) => h('button', {
                 key: repo.path,
-                ref: (node) => {
+                ref: (node: HTMLButtonElement | null) => {
                   if (node === null) rowRefs.current.delete(repo.path)
                   else rowRefs.current.set(repo.path, node)
                 },
@@ -784,7 +903,7 @@ window.__ModuleLoader__.load({
                 disabled: controlsBusy,
                 onClick: () => { setSelectedPath(repo.path) },
                 onDoubleClick: () => { pickPath(repo.path) },
-                onKeyDown: (event) => { handleRepoKeyDown(event, index) },
+                onKeyDown: (event: SyntheticKeyboardEvent) => { handleRepoKeyDown(event, index) },
               },
               h('span', { className: 'dsh-ghq-repo-name' }, repo.name),
               repo.path === repo.name ? null : h('span', { className: 'dsh-ghq-repo-path' }, repo.path))))
@@ -806,7 +925,7 @@ window.__ModuleLoader__.load({
               autoComplete: 'off',
               spellCheck: false,
               disabled: controlsBusy,
-              onChange: (event) => { setCloneSource(event.target.value) },
+              onChange: (event: SyntheticChangeEvent) => { setCloneSource(event.target.value) },
               onCompositionStart: () => { composingRef.current = true },
               onCompositionEnd: () => { composingRef.current = false },
               onBlur: () => { composingRef.current = false },
@@ -858,7 +977,7 @@ window.__ModuleLoader__.load({
           autoComplete: 'off',
           spellCheck: false,
           disabled: controlsBusy,
-          onChange: (event) => { setQuery(event.target.value) },
+          onChange: (event: SyntheticChangeEvent) => { setQuery(event.target.value) },
           onKeyDown: submitSearch,
           onCompositionStart: () => { composingRef.current = true },
           onCompositionEnd: () => { composingRef.current = false },
@@ -873,7 +992,7 @@ window.__ModuleLoader__.load({
 
       const tree = h('div', {
         className: 'dsh-ghq-backdrop',
-        onMouseDown: (event) => {
+        onMouseDown: (event: SyntheticMouseEvent) => {
           if (event.target === event.currentTarget && !ownerBusy) dismiss()
         },
       }, h('div', {
@@ -894,12 +1013,13 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
-      apply(ctx) {
+      apply(ctx: ClientContext): void {
         ctx.effect(() => ctx.locale.register(NS, { en, ja }), 'dsh-ghq: dictionaries')
         for (const hole of [
           'sidebar.workspaces.directoryFlow',
           'conversation.hero.workspace.directoryFlow',
           'workspace.picker.directoryFlow',
+          'workspace.dialogs.directoryFlow',
         ]) {
           ctx.slots.inject(hole, () => ctx.slots.register({
             name: hole,

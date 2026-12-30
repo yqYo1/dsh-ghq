@@ -25,6 +25,17 @@ programs.dsh.templates.web.extraPlugins = [
 
 `nix flake check` でパッケージとテストを検証できます。
 
+## 開発
+
+プラグインのソースは `src/` の TypeScript にあり、`lib/` へビルドして DSH に読み込ませます。
+
+```sh
+npm install
+npm run build
+npm test
+nix flake check
+```
+
 ## 制限
 
 - `ghq` が Host にインストールされ、PATH から解決できる必要があります。
